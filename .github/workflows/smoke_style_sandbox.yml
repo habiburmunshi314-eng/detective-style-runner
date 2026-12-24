@@ -1,0 +1,94 @@
+name: Public SwiftShader Runner (Private Style Vault)
+
+on:
+  workflow_dispatch:
+    inputs:
+      style_slug:
+        description: 'Style slug from Top 50 (e.g. fern-3d-crime-room, lemmino-noir-dossier, blackhole-glsl)'
+        required: true
+        default: 'fern-3d-crime-room'
+      aspect:
+        description: 'Aspect ratio (16:9 or 9:16)'
+        required: true
+        default: '16:9'
+      duration_sec:
+        description: 'Smoke clip duration in seconds'
+        required: true
+        default: '6'
+      with_bgm:
+        description: 'Mix procedural dark BGM (true/false)'
+        required: true
+        default: 'true'
+      vault_ref:
+        description: 'Private vault branch or commit SHA'
+        required: true
+        default: 'main'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke_render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Ephemeral Checkout of Private Style Vault
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/detective-style-vault
+          ref: ${{ inputs.vault_ref }}
+          token: ${{ secrets.VAULT_READ_TOKEN }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install System, NPM & Python Deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-inter fonts-jetbrains-mono fonts-dejavu-core || true
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
+            npx playwright install --with-deps chromium
+          fi
+          npm ci
+          pip install -q pillow numpy scipy
+
+      - name: Dual-Aspect Readcheck QA Gate (16:9 & 9:16)
+        run: |
+          node core/render/readcheck.mjs "${{ inputs.style_slug }}"
+
+      - name: Render 1080p SwiftShader MP4 + Scrub Vault Code
+        run: |
+          mkdir -p out
+          AUDIO_ARG=""
+          if [ "${{ inputs.with_bgm }}" = "true" ]; then
+            python3 core/audio/mix_master.py \
+              --duration "${{ inputs.duration_sec }}" \
+              --bgm docu_drone \
+              --out out/bgm.wav
+            AUDIO_ARG="--audio out/bgm.wav"
+          fi
+          node core/render/render-video.mjs "${{ inputs.style_slug }}" \
+            --aspect "${{ inputs.aspect }}" \
+            --fps 30 \
+            --duration "${{ inputs.duration_sec }}" \
+            --out "out/${{ inputs.style_slug }}.mp4" \
+            --poster "out/${{ inputs.style_slug }}.webp" \
+            $AUDIO_ARG
+          rm -rf core styles catalog docs node_modules package.json package-lock.json
+          ffprobe -v error -show_format -show_streams -of json "out/${{ inputs.style_slug }}.mp4"
+          ls -lh out/
+
+      - name: Upload Smoke Render Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: style-smoke-${{ inputs.style_slug }}-${{ github.run_id }}
+          path: |
+            out/*.mp4
+            out/*.webp
+          retention-days: 5
